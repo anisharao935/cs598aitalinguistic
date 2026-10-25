@@ -1,0 +1,12 @@
+spacy>=3.7
+# python -m spacy download en_core_web_sm
+nltk>=3.8          # optional: python -c "import nltk; nltk.download('wordnet')"  (better nominalization coverage)
+openai>=1.40       # rewriter + LLM judges (any OpenAI-compatible endpoint)
+transformers>=4.40 # NLI gate + RoBERTa community proxy
+torch
+pandas
+datasets           # loads MattBoraske/reddit-AITA-submissions-and-comments-multiclass
+numpy
+statsmodels
+pytest
+datasets            # cli.py sample --hf
