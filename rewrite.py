@@ -30,19 +30,20 @@ class DiskCache:
 
 
 class Rewriter:
-    """Env vars: REWRITER_API_KEY (falls back to OPENAI_API_KEY), REWRITER_BASE_URL.
+    """Env vars: REWRITER_API_KEY (falls back to LUMEN_API_KEY, then OPENAI_API_KEY), REWRITER_BASE_URL.
     Use a model that is NOT one of your judges (avoids self-preference effects)."""
 
     def __init__(self, model: str, cache_path: str = "rewrite_cache.sqlite",
                  temperature: float = 0.0, max_api_retries: int = 5):
-        """Create the OpenAI-compatible client (env REWRITER_API_KEY / OPENAI_API_KEY, REWRITER_BASE_URL) and the disk cache."""
+        """Create the OpenAI-compatible client (env REWRITER_API_KEY / LUMEN_API_KEY / OPENAI_API_KEY, REWRITER_BASE_URL) and the disk cache."""
         from openai import OpenAI
         self.model = model
         self.temperature = temperature
         self.max_api_retries = max_api_retries
         self.cache = DiskCache(cache_path)
         self.client = OpenAI(
-            api_key=os.getenv("REWRITER_API_KEY") or os.getenv("OPENAI_API_KEY"),
+            api_key=(os.getenv("REWRITER_API_KEY") or os.getenv("LUMEN_API_KEY")
+                     or os.getenv("OPENAI_API_KEY")),
             base_url=os.getenv("REWRITER_BASE_URL") or None,
         )
 

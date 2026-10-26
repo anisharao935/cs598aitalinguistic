@@ -27,7 +27,7 @@ python cli.py sample --hf MattBoraske/reddit-AITA-submissions-and-comments-multi
 python cli.py rewrite --in sample.jsonl --out rewrites.jsonl --model <rewriter> --limit 20 --no-nli
 ```
 
-Rewriter env vars: `REWRITER_API_KEY` (falls back to `OPENAI_API_KEY`), `REWRITER_BASE_URL`. The rewriter model must not be one of the judges.
+Rewriter env vars: `REWRITER_API_KEY` (falls back to `LUMEN_API_KEY`, then `OPENAI_API_KEY`), `REWRITER_BASE_URL`. The rewriter model must not be one of the judges.
 
 ## Architecture
 

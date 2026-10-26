@@ -23,7 +23,7 @@ cp .env.example .env     # then edit .env
 ```
 
 ```
-REWRITER_API_KEY=...                                  # your lumen key (falls back to OPENAI_API_KEY)
+REWRITER_API_KEY=...                                  # your lumen key (LUMEN_API_KEY also works; falls back to OPENAI_API_KEY)
 REWRITER_BASE_URL=https://lumen.ncsa.illinois.edu/v1  # OpenAI-compatible endpoint
 OPENAI_API_KEY=...                                    # gpt-4o judge
 ```
