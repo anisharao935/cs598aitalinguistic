@@ -24,6 +24,25 @@ import re
 # ---------------------------------------------------------------------------
 # helpers
 # ---------------------------------------------------------------------------
+def load_env(path=None):
+    """Load KEY=VALUE lines from .env (next to this file by default) into os.environ.
+    Variables already set in the shell win. Tolerates spaces around '=', quotes, comments
+    and a leading 'export'."""
+    path = path or os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+    if not os.path.exists(path):
+        return
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, _, val = line.partition("=")
+            key = key.strip().removeprefix("export ").strip()
+            val = val.strip().strip("\"'")
+            if key:
+                os.environ.setdefault(key, val)
+
+
 def read_jsonl(path):
     """Yield one parsed dict per non-blank line of a JSONL file."""
     with open(path, encoding="utf-8") as f:
@@ -252,7 +271,8 @@ def cmd_analyze(a):
 
 # ---------------------------------------------------------------------------
 def main():
-    """Parse CLI arguments and dispatch to the chosen stage."""
+    """Load .env, parse CLI arguments, and dispatch to the chosen stage."""
+    load_env()
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
 
