@@ -1,0 +1,9 @@
+condition,posts,treatment_pass,null_pass,matched_pairs,treatment_pass_rate,avg_targets_per_post,api_calls
+active,30,25,22,19,0.83,1.0,87
+hedge_minus,30,15,27,14,0.5,2.5,96
+dA_up,30,13,19,8,0.43,1.8,103
+hedge_plus,30,12,25,10,0.4,10.7,105
+nom_minus,30,11,24,9,0.37,1.4,103
+pass_agentless,30,11,18,6,0.37,4.8,106
+dA_down,30,10,18,6,0.33,4.8,108
+nom_plus,30,0,24,0,0.0,13.5,106

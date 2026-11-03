@@ -191,3 +191,39 @@ def test_noun_swap_is_rejected(fz):
     r = check_sentence(fz, "null", "null", "i called my sister after dinner.",
                        "i phoned my friend after dinner.", QAConfig(use_nli=False), None)
     assert not r["semantic"]
+
+
+def test_hedge_minus_targets_only_real_hedges(fz, nlp):
+    from detect import eligible_sentences
+    elig = lambda t: eligible_sentences(fz, nlp(t), "hedge_minus", min_words=3)
+    assert elig("we would talk often.") == []                       # bare modal
+    assert elig("i think it was fine.") == [0]                      # first-person epistemic verb
+    assert elig("just for people who think i'm a bloke.") == []     # someone else's belief
+    assert elig("i could not figure out the answer.") == []         # 'figure out'
+    assert elig("she has some sort of debt left.") == []            # noun use
+    assert elig("she was kind of upset about it.") == [0]           # adverbial hedge
+    assert elig("i want a little more money now.") == []            # quantity
+    assert elig("she was a little upset about it.") == [0]
+    assert fz.hedge_hits(nlp("we would talk often."))               # modals still count toward H
+
+
+def test_dA_up_targets_only_measurable_patient_roles(fz, nlp):
+    from detect import eligible_sentences
+    elig = lambda t: eligible_sentences(fz, nlp(t), "dA_up", min_words=3)
+    assert elig("my sister really hurt me last night.") == [0]       # direct object, outside actor
+    assert elig("my boss yelled at me yesterday.") == []             # 'at me' is a pobj: not counted by dA
+    assert elig("i was ignored by my boss all week.") == [0]         # passive subject with by-agent
+    assert elig("i told him i needed time for myself.") == []        # reflexive pobj, narrator is agent
+    assert elig("he said some awful things to me yesterday.") == []  # pobj: not measured by dA
+    assert elig("i hurt myself on the stairs yesterday.") == []      # reflexive
+
+
+def test_pick_eligible_filters_and_stops_at_n(fz):
+    import random
+    from cli import pick_eligible
+    rows = [{"text": t} for t in ["my sister hurt me last night.", "it rained all day long today.",
+                                  "my boss fired me on friday.", "we went to the lake for lunch.",
+                                  "my brother blamed me for it."]]
+    got, tested = pick_eligible(rows, 2, fz, ["dA_up"], 100, random.Random(0))
+    assert len(got) == 2 and tested <= 5
+    assert all("me" in r["text"] for r in got)

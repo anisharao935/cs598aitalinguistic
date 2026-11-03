@@ -136,6 +136,23 @@ def _load_rows(a):
         yield from read_jsonl(a.inp)
 
 
+def pick_eligible(rows, n, fz, conds, pool, rng):
+    """First `n` rows (after a seeded shuffle) with at least one eligible sentence for EVERY
+    condition in `conds`, testing at most `pool` rows. Returns (picked, n_tested)."""
+    from detect import eligible_sentences
+    rows = list(rows)
+    rng.shuffle(rows)
+    out, tested = [], 0
+    for r in rows[:pool]:
+        if len(out) >= n:
+            break
+        tested += 1
+        doc = fz.nlp(r["text"])
+        if all(eligible_sentences(fz, doc, c) for c in conds):
+            out.append(r)
+    return out, tested
+
+
 def cmd_sample(a):
     """Stage 0: clean posts, keep YTA/NTA within the word limits and agreement threshold, and write a seeded, class-balanced sample."""
     if not a.hf and not a.inp:
@@ -153,7 +170,15 @@ def cmd_sample(a):
     rng = random.Random(a.seed)
     yta = [r for r in rows if r["verdict"] == "YTA"]
     nta = [r for r in rows if r["verdict"] == "NTA"]
-    pick = rng.sample(yta, min(a.n_yta, len(yta))) + rng.sample(nta, min(a.n_nta, len(nta)))
+    if a.condition:
+        from features import Featurizer
+        fz, conds = Featurizer(), a.condition.split(",")
+        py, ty = pick_eligible(yta, a.n_yta, fz, conds, a.pool, rng)
+        pn, tn = pick_eligible(nta, a.n_nta, fz, conds, a.pool, rng)
+        print(f"eligibility filter {conds}: YTA {len(py)}/{ty} tested, NTA {len(pn)}/{tn} tested")
+        pick = py + pn
+    else:
+        pick = rng.sample(yta, min(a.n_yta, len(yta))) + rng.sample(nta, min(a.n_nta, len(nta)))
     rng.shuffle(pick)
     with open(a.out, "w", encoding="utf-8") as f:
         for r in pick:
@@ -288,6 +313,10 @@ def main():
     s.add_argument("--n-yta", type=int, default=500); s.add_argument("--n-nta", type=int, default=500)
     s.add_argument("--min-words", type=int, default=10); s.add_argument("--max-words", type=int, default=600)
     s.add_argument("--seed", type=int, default=0)
+    s.add_argument("--condition", default=None,
+                   help="only keep posts with an eligible sentence for ALL these conditions (comma list, e.g. dA_up or dA_down,dA_up); "
+                        "keeps drawing from a seeded shuffle until --n-yta/--n-nta posts qualify")
+    s.add_argument("--pool", type=int, default=3000, help="max posts per class to test for eligibility")
     s.set_defaults(fn=cmd_sample)
 
     r = sub.add_parser("rewrite")
@@ -295,7 +324,7 @@ def main():
     r.add_argument("--model", required=True, help="rewriter model (should differ from the judges)")
     r.add_argument("--conditions", default="all", help="'all' or comma list, e.g. hedge_plus,hedge_minus")
     r.add_argument("--max-sentences", type=int, default=12, help="cap on rewritten sentences/post; 0 = all eligible")
-    r.add_argument("--max-retries", type=int, default=3)
+    r.add_argument("--max-retries", type=int, default=1, help="extra attempts after a failed QA, each re-prompted with the failure reason; 0 = single attempt")
     r.add_argument("--no-null", action="store_true", help="skip matched null-rewrite controls (NOT recommended)")
     r.add_argument("--no-nli", action="store_true")
     r.add_argument("--nli-model", default="microsoft/deberta-large-mnli")
