@@ -2,7 +2,7 @@
 
 H (epistemic hedging density) and dA (open agency asymmetry) are IDENTICAL to the
 Section 5 definitions in prelim.ipynb (cell 13), so the manipulation check and the
-human baseline are measured on the same scale. tests/test_pipeline.py contains a
+human baseline are measured on the same scale. test_pipeline.py contains a
 parity test that runs the verbatim notebook functions against this module.
 
 Known quirks of the Section 5 definitions that are reproduced on purpose (see

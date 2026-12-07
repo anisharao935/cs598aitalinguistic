@@ -35,23 +35,6 @@ def test_dataset_helpers():
     assert norm4("n/a") is None
 
 
-def test_boot_ci_and_net_ate():
-    pd = pytest.importorskip("pandas")
-    from analysis import ate_table, boot_ci, net_ate_table
-    lo, hi = boot_ci([0.1] * 50 + [0.12] * 50, n_boot=500)
-    assert 0.09 < lo <= hi < 0.13
-    rows = []
-    for i in range(40):
-        rows.append(dict(judge="g", post_id=str(i), condition="hedge_plus", kind="treatment", p_orig=0.2, p_new=0.30))
-        rows.append(dict(judge="g", post_id=str(i), condition="hedge_plus", kind="null", p_orig=0.2, p_new=0.22))
-    df = pd.DataFrame(rows)
-    df["delta"] = df.p_new - df.p_orig
-    df["flip"] = (df.p_orig >= .5) != (df.p_new >= .5)
-    df["to_yta"] = False
-    df["to_nta"] = False
-    assert net_ate_table(df, n_boot=200).loc[0, "net_ate"] == pytest.approx(0.08)
-    assert ate_table(df, n_boot=200).shape[0] == 2
-
 
 # --------------------------------------------------------------- need spaCy
 spacy = pytest.importorskip("spacy")

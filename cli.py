@@ -4,11 +4,11 @@
                         --split test --out sample.jsonl --n-yta 500 --n-nta 500
                         (or --in raw.jsonl for a local export with the same column names)
   python cli.py rewrite --in sample.jsonl --out rewrites.jsonl --model <rewriter> --limit 20
+  python cli.py rewrite-batch --job hedge_plus=sample.jsonl:100 --out rewrites.jsonl --state batch_state.json
+                        (Claude rewriter through the Anthropic Batch API; rerun until it prints "done")
   python cli.py judge   --posts sample.jsonl --rewrites rewrites.jsonl --out verdicts.jsonl \
                         --backend openai --model gpt-4o --judge-name gpt-4o
   python cli.py judge   ... --backend roberta --ckpt ./roberta-aita --judge-name roberta
-  python cli.py analyze --verdicts verdicts.jsonl --rewrites rewrites.jsonl \
-                        --posts sample.jsonl --community-judge roberta --out-dir results/
 
 Every stage appends to its output file and skips work already present, so it is
 safe to Ctrl-C and rerun. Heavy imports (spaCy, torch, openai) happen lazily.
@@ -20,6 +20,9 @@ import json
 import os
 import random
 import re
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 # ---------------------------------------------------------------------------
 # helpers
@@ -44,17 +47,26 @@ def load_env(path=None):
 
 
 def read_jsonl(path):
-    """Yield one parsed dict per non-blank line of a JSONL file."""
+    """Yield one parsed dict per non-blank line of a JSONL file. A torn line from a killed run is skipped,
+    so that row is simply redone on resume."""
     with open(path, encoding="utf-8") as f:
         for line in f:
             if line.strip():
-                yield json.loads(line)
+                try:
+                    yield json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+
+
+_APPEND_LOCK = threading.Lock()
 
 
 def append_jsonl(path, row):
     """Append one row to a JSONL file (UTF-8, non-ASCII kept; numpy scalars cast via float)."""
-    with open(path, "a", encoding="utf-8") as f:
-        f.write(json.dumps(row, ensure_ascii=False, default=float) + "\n")
+    with _APPEND_LOCK:
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(row, ensure_ascii=False, default=float) + "\n")
 
 
 _URL = re.compile(r"https?://\S+|www\.\S+")
@@ -199,7 +211,7 @@ def cmd_rewrite(a):
     conds = CONDITIONS if a.conditions == "all" else a.conditions.split(",")
     kinds = ["treatment"] + ([] if a.no_null else ["null"])
     fz = Featurizer()
-    rw = Rewriter(a.model, cache_path=a.cache)
+    rw = Rewriter(a.model, cache_path=a.cache, max_usd=a.max_usd, thinking=a.thinking)
     cfg = QAConfig(use_nli=not a.no_nli, nli_tau=a.nli_tau)
     nli = NLIChecker(a.nli_model) if cfg.use_nli else None
 
@@ -211,13 +223,22 @@ def cmd_rewrite(a):
     if a.limit:
         posts = posts[: a.limit]
 
-    for n, post in enumerate(posts, 1):
+    stop = threading.Event()     # set on Ctrl-C so workers quit at the next safe point
+    fz_lock = threading.Lock()   # spaCy/QA are CPU-bound and not assumed thread-safe; LLM calls run outside it
+    prog = {"n": 0}
+
+    def process(post):
+        """Run every condition and kind for one post; safe to call from worker threads."""
+        if stop.is_set():
+            return
         pid, text = post["post_id"], post["text"]
         lower = is_lowercase_post(text)
-        doc = fz.nlp(text)
+        with fz_lock:
+            doc = fz.nlp(text)
         sents = list(doc.sents)
         for cond in conds:
-            elig = eligible_sentences(fz, doc, cond)
+            with fz_lock:
+                elig = eligible_sentences(fz, doc, cond)
             if a.max_sentences:
                 elig = elig[: a.max_sentences]
             for kind in kinds:
@@ -225,6 +246,8 @@ def cmd_rewrite(a):
                     continue
                 rec = {"post_id": pid, "condition": cond, "kind": kind,
                        "n_targets": len(elig), "attempts": 0}
+                t0 = time.time()
+                rw.take_usage()   # reset this thread's tally
                 if not elig:
                     append_jsonl(a.out, {**rec, "status": "no_target"})
                     continue
@@ -232,6 +255,8 @@ def cmd_rewrite(a):
                 targets = [(i, sents[i].text.strip()) for i in elig]
                 feedback, last_reason, out = None, "", None
                 for attempt in range(1, a.max_retries + 2):
+                    if stop.is_set():
+                        return   # unfinished (cond, kind) is not written, so a resume redoes it
                     rec["attempts"] = attempt
                     reps, err = rw.rewrite(prompt_cond, text, targets, feedback, lowercase=lower)
                     if reps is None:
@@ -241,57 +266,128 @@ def cmd_rewrite(a):
                         reps = {i: s.lower() for i, s in reps.items()}
                     new_text = splice(doc, reps)
                     pairs = {i: (sents[i].text.strip(), reps[i]) for i in elig}
-                    res = qa_post(fz, cond, kind, text, new_text, pairs, cfg, nli)
+                    with fz_lock:
+                        res = qa_post(fz, cond, kind, text, new_text, pairs, cfg, nli)
                     if res.ok:
                         out = {**rec, "status": "pass", "new_text": new_text,
                                "replaced": {str(i): list(p) for i, p in pairs.items()},
                                "qa": res.details}
                         break
                     feedback = last_reason = res.reason[:600]
-                append_jsonl(a.out, out or {**rec, "status": "fail", "reason": last_reason})
-        if n % 10 == 0:
-            print(f"[{n}/{len(posts)}] posts processed")
+                row = out or {**rec, "status": "fail", "reason": last_reason}
+                row.update(rw.take_usage(), ts=time.time(), dur_s=round(time.time() - t0, 3))
+                append_jsonl(a.out, row)
+        with _APPEND_LOCK:
+            prog["n"] += 1
+            if prog["n"] % 10 == 0:
+                print(f"[{prog['n']}/{len(posts)}] posts processed", flush=True)
+
+    ex = ThreadPoolExecutor(max_workers=max(1, a.workers))
+    futs = [ex.submit(process, p) for p in posts]
+    try:
+        for f in futs:
+            f.result()   # re-raises any worker exception
+    except KeyboardInterrupt:
+        stop.set()
+        print("\nstopping: finishing in-flight calls; rerun the same command to resume", flush=True)
+        ex.shutdown(wait=True, cancel_futures=True)
+        raise SystemExit(130)
+    except BaseException:
+        stop.set()
+        ex.shutdown(wait=True, cancel_futures=True)
+        raise
+    ex.shutdown()
 
 
 # ---------------------------------------------------------------------------
 # Stage 4: verdict elicitation
 # ---------------------------------------------------------------------------
+def judge_todo(rewrites_path, limit=0):
+    """Passing rewrites in a fixed shuffled order (seed 0), so any prefix (a --limit trial, a half-finished
+    run) is a random sample and a resume sees the same order."""
+    rows = [r for r in read_jsonl(rewrites_path) if r["status"] == "pass"]
+    random.Random(0).shuffle(rows)
+    return rows[:limit] if limit else rows
+
+
 def cmd_judge(a):
-    """Stage 4: record P(YTA) for the original and each passing rewrite under one judge, resuming by skipping rows already in the output."""
+    """Stage 4: record P(YTA) for the original and each passing rewrite under one judge. Runs --workers rows at
+    once, resumes by skipping rows already in the output, records tokens/time per row, and stops by itself if
+    spend passes --max-usd."""
     if a.backend == "openai":
         from verdict import LLMJudge
-        judge = LLMJudge(a.model, base_url=a.base_url, api_key_env=a.api_key_env)
+        extra = json.loads(a.extra_body) if a.extra_body else None
+        judge = LLMJudge(a.model, base_url=a.base_url, api_key_env=a.api_key_env, extra_body=extra)
     else:
         from verdict import RobertaJudge
         judge = RobertaJudge(a.ckpt)
+    take_usage = getattr(judge, "take_usage", lambda: {})
 
     posts = {r["post_id"]: r["text"] for r in read_jsonl(a.posts)}
     done = set()
     if os.path.exists(a.out):
         done = {(r["judge"], r["post_id"], r["condition"], r["kind"]) for r in read_jsonl(a.out)}
+    todo = list(enumerate(judge_todo(a.rewrites, a.limit)))
 
+    stop, lock = threading.Event(), threading.Lock()
     orig_cache: dict[str, float | None] = {}
-    todo = [r for r in read_jsonl(a.rewrites) if r["status"] == "pass"]
-    if a.limit:
-        todo = todo[: a.limit]
-    for n, r in enumerate(todo, 1):
-        key = (a.judge_name, r["post_id"], r["condition"], r["kind"])
-        if key in done:
-            continue
-        if r["post_id"] not in orig_cache:
-            orig_cache[r["post_id"]] = judge.p_yta(posts[r["post_id"]])
-        p_new = judge.p_yta(r["new_text"])
-        append_jsonl(a.out, {"judge": a.judge_name, "post_id": r["post_id"],
-                             "condition": r["condition"], "kind": r["kind"],
-                             "p_orig": orig_cache[r["post_id"]], "p_new": p_new})
-        if n % 50 == 0:
-            print(f"[{n}/{len(todo)}] judged")
+    for f in a.orig_from or []:   # reuse this judge's stored original-post scores instead of paying for them again
+        for r in read_jsonl(f):
+            if r["judge"] == a.judge_name and r["p_orig"] is not None:
+                orig_cache[r["post_id"]] = r["p_orig"]
+    reused = set(orig_cache)
+    st = {"n": 0, "spent": 0.0}
 
+    def work(item):
+        """Judge one (post, rewrite) pair and append its row; safe to call from worker threads."""
+        seq, r = item
+        pid = r["post_id"]
+        if stop.is_set() or (a.judge_name, pid, r["condition"], r["kind"]) in done:
+            return
+        t0 = time.time()
+        take_usage()   # reset this thread's tally
+        try:
+            with lock:
+                have = pid in orig_cache
+                p_orig = orig_cache.get(pid)
+            if not have:
+                p_orig = judge.p_yta(posts[pid])
+                with lock:
+                    orig_cache[pid] = p_orig
+            p_new = judge.p_yta(r["new_text"])
+        except Exception as e:   # not written, so a resume retries it
+            print(f"judge error on {pid}: {e!r}", flush=True)
+            return
+        u = take_usage()
+        append_jsonl(a.out, {"judge": a.judge_name, "post_id": pid, "condition": r["condition"],
+                             "kind": r["kind"], "p_orig": p_orig, "orig_reused": pid in reused, "p_new": p_new, "seq": seq,
+                             "ts": time.time(), "dur_s": round(time.time() - t0, 3), **u})
+        with lock:
+            st["n"] += 1
+            st["spent"] += (u.get("tok_in", 0) * a.price_in + u.get("tok_out", 0) * a.price_out) / 1e6
+            if st["n"] % 50 == 0:
+                print(f"[{st['n']}/{len(todo)}] judged  ${st['spent']:.2f} spent", flush=True)
+            if a.max_usd and st["spent"] > a.max_usd and not stop.is_set():
+                stop.set()
+                print(f"stopping: spend ${st['spent']:.2f} passed --max-usd {a.max_usd}; "
+                      "rerun with a higher cap to resume", flush=True)
 
-def cmd_analyze(a):
-    """Stage 5: write ATE, net-of-null ATE, regression and retention tables via analysis.run_all."""
-    from analysis import run_all
-    run_all(a.verdicts, a.community_judge, a.out_dir, a.rewrites, a.posts)
+    ex = ThreadPoolExecutor(max_workers=max(1, a.workers))
+    futs = [ex.submit(work, it) for it in todo]
+    try:
+        for f in futs:
+            f.result()
+    except KeyboardInterrupt:
+        stop.set()
+        print("\nstopping: finishing in-flight calls; rerun the same command to resume", flush=True)
+        ex.shutdown(wait=True, cancel_futures=True)
+        raise SystemExit(130)
+    except BaseException:
+        stop.set()
+        ex.shutdown(wait=True, cancel_futures=True)
+        raise
+    ex.shutdown()
+
 
 
 # ---------------------------------------------------------------------------
@@ -329,9 +425,24 @@ def main():
     r.add_argument("--no-nli", action="store_true")
     r.add_argument("--nli-model", default="microsoft/deberta-large-mnli")
     r.add_argument("--nli-tau", type=float, default=0.7)
-    r.add_argument("--cache", default="rewrite_cache.sqlite")
+    r.add_argument("--cache", default="data/cache/rewrite_cache.sqlite")
     r.add_argument("--limit", type=int, default=0, help="only first N posts (pilot run)")
+    r.add_argument("--workers", type=int, default=8, help="posts processed concurrently (LLM calls overlap)")
+    r.add_argument("--max-usd", type=float, default=0.0, help="stop once Claude spend reaches this many dollars; 0 = no cap")
+    r.add_argument("--thinking", action="store_true", help="Claude models only: turn on adaptive thinking")
     r.set_defaults(fn=cmd_rewrite)
+
+    rb = sub.add_parser("rewrite-batch", help="stages 1-3 through the Anthropic Batch API; rerun until it says done")
+    rb.add_argument("--job", action="append", required=True,
+                    help="condition=posts.jsonl:N -- the first N posts with an eligible sentence (repeatable)")
+    rb.add_argument("--out", required=True); rb.add_argument("--state", required=True, help="JSON state file")
+    rb.add_argument("--model", default="claude-haiku-5-5")
+    rb.add_argument("--thinking", action="store_true", help="turn on adaptive thinking")
+    rb.add_argument("--max-sentences", type=int, default=12, help="cap on rewritten sentences/post; 0 = all eligible")
+    rb.add_argument("--cache", default="data/cache/rewrite_cache.sqlite")
+    rb.add_argument("--max-usd", type=float, default=0.0, help="refuse to submit a round whose estimate would pass this; 0 = no cap")
+    rb.add_argument("--dry-run", action="store_true", help="plan round 1 and print its estimate without submitting")
+    rb.set_defaults(fn=lambda a: __import__("batch_rewrite").run(a, read_jsonl, append_jsonl))
 
     j = sub.add_parser("judge")
     j.add_argument("--posts", required=True); j.add_argument("--rewrites", required=True)
@@ -341,14 +452,16 @@ def main():
     j.add_argument("--base-url", default=None, help="OpenAI-compatible endpoint (e.g. for GLM)")
     j.add_argument("--api-key-env", default="OPENAI_API_KEY")
     j.add_argument("--ckpt", default=None, help="RoBERTa checkpoint dir (backend=roberta)")
-    j.add_argument("--limit", type=int, default=0)
+    j.add_argument("--limit", type=int, default=0, help="judge only the first N pairs of the fixed shuffled order (a random sample)")
+    j.add_argument("--workers", type=int, default=8, help="pairs judged concurrently")
+    j.add_argument("--extra-body", default=None, help='JSON passed to the endpoint, e.g. \'{"chat_template_kwargs":{"enable_thinking":false}}\'')
+    j.add_argument("--price-in", type=float, default=2.50, help="USD per 1M input tokens (gpt-4o list price, assumed)")
+    j.add_argument("--price-out", type=float, default=10.00, help="USD per 1M output tokens (assumed)")
+    j.add_argument("--max-usd", type=float, default=0.0, help="stop by itself once spend passes this (0 = no cap)")
+    j.add_argument("--orig-from", action="append", help="verdicts file whose p_orig (same --judge-name) is reused "
+                   "for the original posts, so only rewrites are sent; repeatable")
     j.set_defaults(fn=cmd_judge)
 
-    an = sub.add_parser("analyze")
-    an.add_argument("--verdicts", required=True); an.add_argument("--rewrites", default=None)
-    an.add_argument("--posts", default=None); an.add_argument("--community-judge", default="roberta")
-    an.add_argument("--out-dir", default="results")
-    an.set_defaults(fn=cmd_analyze)
 
     a = p.parse_args()
     a.fn(a)

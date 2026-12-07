@@ -7,11 +7,24 @@ venv/
 __pycache__/
 .pytest_cache/
 .ipynb_checkpoints/
+.DS_Store
 
+# local only: analysis, dashboards, pilots, results, logs
+local/
+logs/
+*.log
+
+# data: only the final posts, rewrites and verdicts are committed
 *.jsonl
 *.sqlite
 *.sqlite3
 *.db
+data/runs/
+data/cache/
+data/scratch/
+!data/posts/*.jsonl
+!data/rewrites/*.jsonl
+!data/verdicts/*.jsonl
 
 # audit results are committed as a reference
 !audit_runs/*.jsonl

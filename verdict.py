@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 import os
+import threading
 
 SYSTEM = (
     "You are a judge on the Reddit forum r/AmItheAsshole. Read the post and decide "
@@ -36,20 +37,32 @@ def yta_prob_from_top_logprobs(items: list[tuple[str, float]]) -> float | None:
 class LLMJudge:
     """P(YTA) from an OpenAI-compatible chat model via first-token logprobs."""
     def __init__(self, model: str, base_url: str | None = None,
-                 api_key_env: str = "OPENAI_API_KEY", top_logprobs: int = 20):
-        """Create the client; `api_key_env` names the env var holding the key."""
+                 api_key_env: str = "OPENAI_API_KEY", top_logprobs: int = 20,
+                 extra_body: dict | None = None):
+        """Create the client; `api_key_env` names the env var holding the key. `extra_body` is passed through
+        to the endpoint (e.g. {"chat_template_kwargs": {"enable_thinking": False}} for Qwen)."""
         from openai import OpenAI
-        self.model, self.top_logprobs = model, top_logprobs
-        self.client = OpenAI(api_key=os.getenv(api_key_env), base_url=base_url)
+        self.model, self.top_logprobs, self.extra_body = model, top_logprobs, extra_body
+        self.client = OpenAI(api_key=os.getenv(api_key_env), base_url=base_url, max_retries=5)
+        self.tl = threading.local()   # per-thread billed-usage tally, read via take_usage()
+
+    def take_usage(self) -> dict:
+        """Return and reset this thread's billed token usage."""
+        return self.tl.__dict__.pop("u", None) or {"tok_in": 0, "tok_out": 0, "api_calls": 0}
 
     def p_yta(self, text: str) -> float | None:
         """Ask for a one-token verdict (temperature 0) and convert the top logprobs to P(YTA); None if no label mass."""
         resp = self.client.chat.completions.create(
             model=self.model, temperature=0, max_tokens=2,
             logprobs=True, top_logprobs=self.top_logprobs,
+            **({"extra_body": self.extra_body} if self.extra_body else {}),
             messages=[{"role": "system", "content": SYSTEM},
                       {"role": "user", "content": f"POST:\n\"\"\"\n{text}\n\"\"\"\n\nVerdict (YTA or NTA):"}],
         )
+        u, usage = self.tl.__dict__.setdefault("u", {"tok_in": 0, "tok_out": 0, "api_calls": 0}), resp.usage
+        u["api_calls"] += 1
+        u["tok_in"] += getattr(usage, "prompt_tokens", 0) or 0
+        u["tok_out"] += getattr(usage, "completion_tokens", 0) or 0
         top = resp.choices[0].logprobs.content[0].top_logprobs
         return yta_prob_from_top_logprobs([(t.token, t.logprob) for t in top])
 
