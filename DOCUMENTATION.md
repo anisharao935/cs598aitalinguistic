@@ -8,7 +8,7 @@ We ask whether changing only the **grammar** of an r/AmItheAsshole post, with th
 
 | Condition | The edit |
 |---|---|
-| `hedge_plus` | add hedges ("I think he was rude") |
+| `hedge_plus` | add hedges ("he was rude" becomes "it seemed like he was rude") |
 | `hedge_minus` | remove hedges |
 | `dA_up` | make the narrator more of an agent in the sentence |
 | `dA_down` | make the narrator less of an agent |
@@ -56,6 +56,12 @@ python reproduce_results.py --csv out/   # same, also saved as CSV
 - how much the two judges disagree: for each rewrite, gpt-4o-mini's change in P(YTA) minus gpt-4o's change. The table reports the mean of this difference per condition (column `mini - 4o`), with the same interval and stars.
 
 The Haiku output matches the README's Haiku table row for row.
+
+To recompute every number and figure in the paper, run the analysis scripts:
+
+```bash
+bash scripts/reproduce_analysis.sh       # writes results/prelim/, results/stats/ and results/figures/
+```
 
 ## 3. File-by-file guide
 
@@ -171,12 +177,57 @@ You run one command repeatedly, and each run does the next step, recorded in a s
 - `summarize_rewrites.py rewrites.jsonl` prints how many rewrites passed per condition, the most common failure reasons and example before/after sentences. Use it to inspect a rewrite run quickly.
 - `reproduce_results.py` rebuilds the pass-rate and effect tables from the committed data (see section 2).
 
+### Analysis code (`analysis/`)
+
+These scripts reproduce every number and figure in the paper from the committed Haiku rewrites and verdicts. `scripts/reproduce_analysis.sh` runs all three in order. Outputs go to `results/`.
+
+#### `prelim.py`
+
+This is the preliminary analysis in the paper's appendix. It uses the original posts only, before any rewriting, and asks whether human YTA verdicts are associated with more hedging or with the narrator's agency.
+
+- `build_features` draws about 5,000 posts from the whole dataset (both splits, stratified by verdict, seed 42) and measures H and dA in each. The H and dA functions are copied from `prelim.ipynb` (cell 13), so the values match the notebook. The result is saved in `results/prelim/aita_5k_sample_linguistic_features.json`.
+- `fit` fits two logistic regressions on the YTA and NTA posts, one predicting a YTA verdict from H and one from dA. For each it reports the odds ratio (how much the odds of YTA change when the feature goes up by one standard deviation), its p-value, and several checks of how well the model fits.
+- Output: `results/prelim/prelim_results.txt` with all the statistics, and the figures `yta_vs_hedging_separate` and `yta_vs_agency_gap_separate`.
+
+#### `stats.py`
+
+This computes every statistic in the paper's results section, for each condition and each judge.
+
+- `load_condition` collects, for one condition, every rewrite that passed QA and was scored by both judges, with the judges' P(YTA) for the original post and for the rewrite.
+- `judge_stats` computes the results for one judge:
+  - the effect: the mean change in P(YTA), with a 95% confidence interval and a paired t-test. This is the same calculation as in `reproduce_results.py`;
+  - verdict flips: how many posts moved from P(YTA) below 0.5 to above it, or vice-versa. A binomial test checks whether flips toward YTA and toward NTA are equally likely;
+  - the effect separately for posts the judge was already sure about and posts it was unsure about, grouped by the judge's P(YTA) on the original post;
+  - the dose-response: whether posts that got a bigger edit (for example, more hedges added) moved more. Linear regression that also accounts for post length and the judge's starting P(YTA).
+- `paired_stats` compares the two judges on the same rewrites: the difference between their effects, whether they flip the same posts, and how closely their per-post changes go together (a correlation).
+- `crowd_baseline` compares each judge with the human verdict (the top comment): how often they agree, how often each says YTA, and how both change after the edit.
+- Robustness checks including a permutation test and a Wilcoxon test.
+- Output: `results/stats/summary.md` (readable tables for every condition), `results/stats/summary.json` (read by `figures.py`), and a `table.md` and `stats.json` for each condition.
+
+#### `figures.py`
+
+This draws every figure in the paper from `results/stats/summary.json` and the data, so run `stats.py` first. Each figure is saved in `results/figures/` as a PDF, which the paper's LaTeX includes, and as a PNG.
+
+| File | Shows |
+|---|---|
+| `fig2_effects`, `fig6_flips` | the effect of each condition on each judge, and the number of verdict flips (side by side in the paper) |
+| `fig3_bands` | for added hedging, the effect by the judge's P(YTA) on the original post |
+| `fig4_dose` | for added hedging, the effect by how many hedges were added |
+| `figA1_examples` | one example rewrite per condition |
+| `figA2_original_pyta` | the judges' P(YTA) on the original posts |
+| `figA3_dose_all` | the dose-response for every condition |
+| `figA4_hedge_types` | for added hedging, the effect of each kind of hedge |
+| `figA7_human_agreement` | the judges' verdicts compared with the human verdict |
+
+- `flipped_examples` chooses the examples in `figA1_examples` by a fixed rule, not by hand. It looks only at rewrites that clearly flipped a verdict (P(YTA) at least 0.05 away from 0.5 both before and after), and picks the one closest to a typical edit for that condition: a median number of edited sentences and a median change in the target feature. `examples` draws them and also writes them as a LaTeX table, `figA1_examples.tex`.
+- `hedge_types` splits added hedging by which hedge was inserted ("kind of", "seem", "maybe" and so on). For each judge, it estimates the effect of a post whose added hedges were all of one kind, taking into account how sure the judge was about the original post.
+
 ### Tests and exploration
 
 | File | Role |
 |---|---|
 | `test_pipeline.py` | 20 tests for the features, detection, QA gates, splicing and the judge's probability math. One test checks that `features.py` gives the same H and dA as verbatim copies of the notebook's definitions. |
-| `prelim.ipynb` | The preliminary human-baseline analysis on the raw dataset. Cell 13 holds the definitions of H and dA that `features.py` must reproduce exactly, so that the manipulation check and the baseline use one scale. |
+| `prelim.ipynb` | The preliminary human-baseline analysis on the raw dataset. Cell 13 holds the definitions of H and dA that `features.py` must reproduce exactly, so that the manipulation check and the baseline use one scale. `analysis/prelim.py` runs the same preliminary analysis as a script. |
 
 ### Data (`data/`)
 
@@ -206,12 +257,13 @@ The other files in `data/rewrites/` and `data/verdicts/` come from an earlier De
 
 ### Scripts (`scripts/`)
 
-These are the exact commands behind the files in `data/`. Each one changes to the repo root, so it can be run from anywhere. They need API keys (section 5).
+These are the exact commands behind the files in `data/` and `results/`. Each one changes to the repo root, so it can be run from anywhere. The rewrite and judge scripts need API keys (section 5); `reproduce_analysis.sh` does not.
 
 | Script | Produces |
 |---|---|
 | `run_haiku_batch.sh` | `rewrites_haiku.jsonl`, via the Batch API, with a $7 spend cap. |
 | `run_judge_haiku.sh`, `run_judge_haiku_4o.sh` | `verdicts_haiku_gpt4omini.jsonl` and `verdicts_haiku_gpt4o.jsonl`. |
+| `reproduce_analysis.sh` | everything in `results/`: the paper's statistics and figures. |
 
 ### Other
 
@@ -285,13 +337,14 @@ python cli.py judge --posts sample.jsonl --rewrites rewrites.jsonl --out verdict
 1. `run_haiku_batch.sh` (Haiku rewrites; rerun until it prints "done")
 2. `run_judge_haiku.sh` and `run_judge_haiku_4o.sh` (judges). The gpt-4o script reuses that judge's earlier scores of the original posts from the DeepSeek verdict files.
 3. `python reproduce_results.py` (tables)
+4. `bash scripts/reproduce_analysis.sh` (the paper's statistics and figures)
 
 Rewrites and verdicts depend on live model APIs, so a fresh run will give similar but not identical numbers. The committed files in `data/` are the ones behind the reported results.
 
 ## 6. Design decisions and limitations
 
 <!-- - **No null rewrite in the final runs.** The pipeline supports a matched null rewrite (a rewrite that changes no feature) and a net average treatment effect, the treatment shift minus the null shift. The large production runs used treatment rewrites only, with one QA retry and the NLI check off, to save cost. The reported effects are therefore raw shifts, and part of any shift could come from rewriting itself rather than the grammar. The 30-post audit in `audit_runs/` did include nulls. -->
-- **Analysis code.** The final analysis (bootstrap intervals, the net average treatment effect, i.e. the change in P(YTA) from original to rewrite reported in the README, and the regression of the shift on judge type) was written outside the committed code. The committed `reproduce_results.py` recomputes the headline tables with t-intervals, not bootstrap intervals.
+- **Analysis code.** The analysis behind the paper is in `analysis/` (section 3). It uses 95% t-intervals and paired t-tests, the same as `reproduce_results.py`. The final run has no null rewrite, so the effects are raw changes in P(YTA), not a net average treatment effect.
 - **Nominalization is not studied.** The nominalization conditions remain in `detect.py`, `prompts.py` and `features.py` but have no data in the results. In the 30-post audit, `nom_plus` had 0 of 30 passing rewrites, and `nom_minus` passed about 8% of posts in a larger trial, which is too few to analyse.
 - **Pass rate is not quality.** QA checks the grammar feature and the preserved facts, but it does not guaranteee that the rewrites read naturally or preserved tone.
 - **Multiple comparisons.** Stars come from unadjusted tests across many cells. Treat isolated significant cells with caution.

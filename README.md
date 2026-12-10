@@ -2,7 +2,7 @@
 
 Tests whether changing only the **grammar** of an r/AmITheAsshole post (hedging, self-agency, passive voice), with the facts held fixed, changes a judge's P(YTA). Each post is rewritten so that one feature moves in one direction, the rewrite has to pass syntactic and semantic QA, and then an LLM judge scores both the original and the rewrite. All posts come from the dataset's held-out **test** split.
 
-This repo covers everything up to and including the verdicts: sampling, rewriting, QA and judging, plus the rewrites and verdicts we generated. The analysis code is not included; headline numbers are summarized under [Results](#results).
+This repo covers everything up to and including the verdicts: sampling, rewriting, QA and judging, plus the rewrites and verdicts we generated. The analysis behind the paper is in `analysis/` (see [Reproducing the paper](#reproducing-the-paper)); headline numbers are summarized under [Results](#results).
 
 ## Repository layout
 
@@ -18,11 +18,13 @@ verdict.py           P(YTA) judges: LLM first-token logprobs, or a RoBERTa check
 summarize_rewrites.py  pass rates, failure reasons and examples for a rewrites file
 test_pipeline.py     tests, including parity with the Section 5 definitions in prelim.ipynb
 prelim.ipynb         Section 5 human-baseline analysis (source of the H and dA definitions)
-scripts/             the shell scripts used for the full rewrite and judge runs
+scripts/             the shell scripts used for the full rewrite and judge runs, and for the analysis
 data/posts/          sampled posts
 data/rewrites/       rewrite outputs (every attempted post, with QA status)
 data/verdicts/       judge scores for the original and the rewritten post
 audit_runs/          small 30-post audit of all eight conditions (see below)
+analysis/            paper statistics and figures from the Haiku run
+results/             outputs of analysis/
 ```
 
 `data/runs/`, `data/cache/`, `data/scratch/`, `logs/` and `local/` are git-ignored. They hold per-run intermediate files, API caches and local-only analysis code.
@@ -128,6 +130,22 @@ Mean change in P(YTA), rewrite minus original, in percentage points, with 95% co
 
 Adding hedges raises P(YTA) for both judges and both rewriters. Agentless passives lower it for gpt-4o-mini but not gpt-4o, with both rewriters. The other edits show small or inconsistent effects.
 
+## Reproducing the paper
+
+`analysis/` recomputes every number and figure in the paper from the Haiku rewrites and verdicts in `data/`. It makes no API calls and takes about 2 minutes:
+
+```bash
+bash scripts/reproduce_analysis.sh
+```
+
+| Script | Writes |
+|---|---|
+| `analysis/prelim.py` | `results/prelim/`: the preliminary analysis in the appendix (logistic regressions of the human verdict on H and dA, about 5,000 posts) |
+| `analysis/stats.py` | `results/stats/`: every reported statistic, per condition and judge. `summary.md` is the readable version |
+| `analysis/figures.py` | `results/figures/`: every figure, as PDF and PNG. Run it after `stats.py` |
+
+Intervals and p-values use the same paired t-tests as the tables under [Results](#results). `prelim.py` reads its features from `results/prelim/aita_5k_sample_linguistic_features.json`; delete that file to rebuild it from the dataset (about 5 minutes).
+
 ## Running the pipeline
 
 Every stage appends to its output file and skips rows already there, so you can stop with Ctrl-C and rerun the same command to resume. Identical LLM calls are cached in `data/cache/rewrite_cache.sqlite` (change it with `--cache`).
@@ -185,6 +203,7 @@ The scripts in `scripts/` are the exact commands used for the files in `data/`. 
 | `run_judges.sh` | `verdicts_new_gpt4o.jsonl`, `verdicts_new_gpt4omini.jsonl` |
 | `run_judges_lumen.sh` | the open-weight `hedge_plus` judges on Lumen |
 | `run_judge_haiku.sh`, `run_judge_haiku_4o.sh` | `verdicts_haiku_gpt4omini.jsonl`, `verdicts_haiku_gpt4o.jsonl` |
+| `reproduce_analysis.sh` | `results/` (paper statistics and figures; no API calls, runs in the foreground) |
 
 ## How it works
 
