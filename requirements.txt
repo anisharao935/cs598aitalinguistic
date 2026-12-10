@@ -8,3 +8,9 @@ torch
 datasets           # loads MattBoraske/reddit-AITA-submissions-and-comments-multiclass
 numpy
 pytest
+pandas             # reproduce_results.py
+scipy              # reproduce_results.py (t-tests and intervals)
+matplotlib         # analysis/ (figures)
+statsmodels        # analysis/prelim.py (logistic regressions)
+scikit-learn       # analysis/prelim.py (cross-validated AUC)
+tqdm               # analysis/prelim.py (progress bar)
